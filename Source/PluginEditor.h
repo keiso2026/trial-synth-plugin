@@ -17,6 +17,7 @@ private:
     TrialSynthAudioProcessor& audioProcessor;
 
     juce::Label titleLabel;
+    juce::Label versionLabel;
     juce::Label oscLabel;
     juce::ComboBox oscBox;
 

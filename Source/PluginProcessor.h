@@ -46,6 +46,11 @@ public:
     const Parameters& getParameters() const noexcept { return parameters; }
     bool isActive() const noexcept { return state != State::idle; }
 
+    // Current envelope value, and a way to restore it for click-free
+    // retriggering (see TrialSynthVoice::startNote).
+    float getCurrentValue() const noexcept { return envelopeVal; }
+    void setCurrentValue (float value) noexcept { envelopeVal = juce::jlimit (0.0f, 1.0f, value); }
+
     void reset() noexcept
     {
         envelopeVal = 0.0f;
@@ -212,13 +217,24 @@ public:
 };
 
 //==============================================================================
-// Voice: one oscillator (sine / square) + one ADSR envelope (the VCA).
+// Shared between the processor and its voices: panicAllNotesOff() bumps
+// stopGeneration *after* stopping all voices, so a voice that was stopped
+// as part of a voice-steal (where startNote follows immediately, with no
+// generation change) can be told apart from one stopped by a panic.
+struct VoiceSharedState
+{
+    std::atomic<int> stopGeneration { 0 };
+};
+
+//==============================================================================
+// Voice: one oscillator + one ADSR envelope (the VCA).
 // Used in Poly mode via juce::Synthesiser.
 class TrialSynthVoice final : public juce::SynthesiserVoice
 {
 public:
-    explicit TrialSynthVoice (juce::AudioProcessorValueTreeState& stateToUse)
-        : apvts (stateToUse)
+    TrialSynthVoice (juce::AudioProcessorValueTreeState& stateToUse,
+                     VoiceSharedState* sharedStateToUse)
+        : apvts (stateToUse), sharedState (sharedStateToUse)
     {
     }
 
@@ -231,14 +247,38 @@ public:
                     juce::SynthesiserSound*, int) override
     {
         frequency = juce::MidiMessage::getMidiNoteInHertz (midiNoteNumber);
-        phase = 0.0;
         level = (double) velocity;
         tailOff = false;
 
         adsr.setSampleRate (getSampleRate());
         adsr.setParameters (getEnvelopeParameters());
-        adsr.reset();
-        adsr.noteOn();
+
+        // Click-free stealing: if this voice was just stopped to be stolen
+        // while its envelope was still audible (e.g. a release tail), do
+        // not reset the envelope or the phase. The attack restarts from
+        // the current envelope value and the waveform continues from the
+        // current phase, so the output has no step. The velocity change
+        // is smoothed in renderNextBlock.
+        const bool softRetrigger = hasEnvAtStop
+            && sharedState != nullptr
+            && generationAtStop == sharedState->stopGeneration.load()
+            && envAtStop > 0.003f;
+
+        if (softRetrigger)
+        {
+            adsr.setCurrentValue (envAtStop);
+            adsr.noteOn();
+            // phase and smoothedLevel are kept as they were.
+        }
+        else
+        {
+            phase = 0.0;
+            smoothedLevel = level;
+            adsr.reset();
+            adsr.noteOn();
+        }
+
+        hasEnvAtStop = false;
     }
 
     void stopNote (float, bool allowTailOff) override
@@ -250,6 +290,14 @@ public:
         }
         else
         {
+            // Remember how loud this voice was, so a following steal can
+            // retrigger click-free (see startNote). A panic also passes
+            // through here, but panicAllNotesOff() bumps the generation
+            // afterwards, which invalidates the saved value.
+            envAtStop = adsr.getCurrentValue();
+            generationAtStop = sharedState != nullptr ? sharedState->stopGeneration.load() : -1;
+            hasEnvAtStop = true;
+
             adsr.reset();
             clearCurrentNote();
         }
@@ -271,12 +319,18 @@ public:
         const int oscType = (int) *apvts.getRawParameterValue ("oscType");
         const double phaseDelta = juce::MathConstants<double>::twoPi * frequency / getSampleRate();
 
+        // ~4 ms one-pole smoothing of the velocity level, so a stolen
+        // voice does not step in gain when the new note's velocity differs.
+        const double levelAlpha = 1.0 - std::exp (-1.0 / (0.004 * getSampleRate()));
+
         for (int i = 0; i < numSamples; ++i)
         {
             const float env = adsr.getNextSample();
 
+            smoothedLevel += (level - smoothedLevel) * levelAlpha;
+
             const double wave = oscillatorSample (oscType, phase);
-            const float sample = (float) (wave * (double) env * level * oscillatorLevel (oscType));
+            const float sample = (float) (wave * (double) env * smoothedLevel * oscillatorLevel (oscType));
 
             for (int channel = 0; channel < outputBuffer.getNumChannels(); ++channel)
                 outputBuffer.addSample (channel, startSample + i, sample);
@@ -308,11 +362,17 @@ private:
     }
 
     juce::AudioProcessorValueTreeState& apvts;
+    VoiceSharedState* sharedState;
     SimpleADSR adsr;
     double phase = 0.0;
     double frequency = 440.0;
     double level = 0.0;
+    double smoothedLevel = 0.0;
     bool tailOff = false;
+
+    float envAtStop = 0.0f;
+    int generationAtStop = -1;
+    bool hasEnvAtStop = false;
 };
 
 //==============================================================================
@@ -367,6 +427,7 @@ private:
     SimpleADSR::Parameters getEnvelopeParameters() const;
 
     juce::Synthesiser synth;
+    VoiceSharedState voiceSharedState;
     std::atomic<bool> panicRequested { false };
 
     bool lastMonoMode = false;
@@ -382,7 +443,8 @@ private:
     int glideTotalSamples = 0;
     int glideElapsedSamples = 0;
     bool monoGliding = false;
-    float monoLevel = 0.0f;
+    float monoLevel = 0.0f;       // smoothed velocity level
+    float monoTargetLevel = 0.0f; // velocity of the current note
     bool monoSounding = false;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (TrialSynthAudioProcessor)

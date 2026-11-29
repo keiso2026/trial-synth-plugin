@@ -10,7 +10,7 @@ TrialSynthAudioProcessor::TrialSynthAudioProcessor()
 
     // 16 voices of polyphony (Poly mode).
     for (int i = 0; i < 16; ++i)
-        synth.addVoice (new TrialSynthVoice (apvts));
+        synth.addVoice (new TrialSynthVoice (apvts, &voiceSharedState));
 }
 
 juce::AudioProcessorValueTreeState::ParameterLayout TrialSynthAudioProcessor::createParameterLayout()
@@ -80,6 +80,11 @@ void TrialSynthAudioProcessor::panicAllNotesOff()
     for (int channel = 1; channel <= 16; ++channel)
         synth.allNotesOff (channel, false);
 
+    // Invalidate the voices' saved envelope values, so the next note
+    // after a panic starts cleanly instead of click-free-retriggering
+    // from a stale value (see TrialSynthVoice::stopNote / startNote).
+    voiceSharedState.stopGeneration++;
+
     resetMonoState();
 }
 
@@ -95,6 +100,7 @@ void TrialSynthAudioProcessor::resetMonoState()
     glideTotalSamples = 0;
     glideElapsedSamples = 0;
     monoLevel = 0.0f;
+    monoTargetLevel = 0.0f;
     monoSounding = false;
 }
 
@@ -129,17 +135,32 @@ void TrialSynthAudioProcessor::monoNoteOn (int midiNoteNumber, float velocity)
 
     if (! wasHeld)
     {
-        // Fresh attack: no glide, envelope retriggers, phase restarts.
         monoPitch = (double) midiNoteNumber;
         glideTargetPitch = monoPitch;
         monoGliding = false;
-        monoPhase = 0.0;
-        monoLevel = velocity;
+        monoTargetLevel = velocity;
 
         monoAdsr.setSampleRate (getSampleRate());
         monoAdsr.setParameters (getEnvelopeParameters());
-        monoAdsr.reset();
-        monoAdsr.noteOn();
+
+        if (monoAdsr.isActive())
+        {
+            // The previous note's release tail is still sounding.
+            // Resetting the envelope and phase here would cut the tail
+            // to zero in one sample and click. Instead, attack again
+            // from the current envelope value with the phase kept
+            // running; the velocity level is smoothed in the render.
+            monoAdsr.noteOn();
+        }
+        else
+        {
+            // Fresh attack from silence: no glide, phase restarts.
+            monoPhase = 0.0;
+            monoLevel = velocity;
+            monoAdsr.reset();
+            monoAdsr.noteOn();
+        }
+
         monoSounding = true;
     }
     else
@@ -185,6 +206,9 @@ void TrialSynthAudioProcessor::renderMonoBlock (juce::AudioBuffer<float>& buffer
     monoAdsr.setSampleRate (sampleRate);
     monoAdsr.setParameters (getEnvelopeParameters());
 
+    // ~4 ms one-pole smoothing of the velocity level (see the Poly voice).
+    const double levelAlpha = 1.0 - std::exp (-1.0 / (0.004 * sampleRate));
+
     int currentSample = 0;
 
     auto renderSegment = [&] (int fromSample, int count)
@@ -210,6 +234,8 @@ void TrialSynthAudioProcessor::renderMonoBlock (juce::AudioBuffer<float>& buffer
 
             if (! monoAdsr.isActive())
                 monoSounding = false;
+
+            monoLevel += (float) (((double) monoTargetLevel - (double) monoLevel) * levelAlpha);
 
             const double frequency = 440.0 * std::pow (2.0, (monoPitch - 69.0) / 12.0);
 

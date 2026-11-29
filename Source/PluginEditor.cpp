@@ -58,6 +58,12 @@ TrialSynthAudioProcessorEditor::TrialSynthAudioProcessorEditor (TrialSynthAudioP
     portaAttachment = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment> (
         audioProcessor.apvts, "portaTime", portaSlider.slider);
 
+    versionLabel.setText ("v1.3.0", juce::dontSendNotification);
+    versionLabel.setFont (juce::FontOptions (11.0f));
+    versionLabel.setJustificationType (juce::Justification::bottomRight);
+    versionLabel.setColour (juce::Label::textColourId, juce::Colours::grey);
+    addAndMakeVisible (versionLabel);
+
     panicButton.setColour (juce::TextButton::buttonColourId, juce::Colours::darkred);
     panicButton.setColour (juce::TextButton::textColourOffId, juce::Colours::white);
     panicButton.onClick = [this] { audioProcessor.requestPanic(); };
@@ -117,4 +123,6 @@ void TrialSynthAudioProcessorEditor::resized()
 
     area.removeFromTop (12);
     panicButton.setBounds (area.removeFromTop (36).withSizeKeepingCentre (240, 36));
+
+    versionLabel.setBounds (getLocalBounds().reduced (8).removeFromBottom (18).removeFromRight (70));
 }
