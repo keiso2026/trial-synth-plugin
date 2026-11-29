@@ -3,6 +3,166 @@
 #include <JuceHeader.h>
 
 //==============================================================================
+// SimpleADSR: a small linear ADSR that is safe to retune while a note sounds.
+//
+// Why not juce::ADSR? Its documentation says "Do not change the parameters
+// during playback", and its recalculateRates() derives the release rate from
+// the *sustain* level: releaseRate = sustain / (release * sampleRate).
+// The old voice called setParameters() on every block so slider moves would
+// be heard on held notes. If sustain was lowered (or release lengthened)
+// while a note was sounding, the release rate after note-off became tiny
+// (e.g. sustain 0.01 with release 5 s gives a ~500 s tail), so the note
+// appeared to hang forever.
+//
+// This class instead:
+//  - derives the release rate from the envelope value at note-off, never
+//    from sustain, so the tail is always bounded by the release time;
+//  - recomputes that rate from the *current* envelope value if the release
+//    time is changed mid-release, so the remaining tail stays bounded;
+//  - computes attack/decay steps per sample from the live parameters, with
+//    explicit handling for sustain >= 1 (zero decay step) etc.
+class SimpleADSR
+{
+public:
+    struct Parameters
+    {
+        float attack = 0.05f, decay = 0.20f, sustain = 0.80f, release = 0.30f;
+    };
+
+    void setSampleRate (double newSampleRate) noexcept { sampleRate = newSampleRate > 0.0 ? newSampleRate : 44100.0; }
+    double getSampleRate() const noexcept { return sampleRate; }
+
+    void setParameters (const Parameters& newParameters) noexcept
+    {
+        parameters = newParameters;
+
+        // If the release time changes mid-release, re-derive the step from
+        // the current envelope value so the remaining tail is the new
+        // release time at most, whatever sustain is set to.
+        if (state == State::release)
+            releaseRate = computeReleaseRate();
+    }
+
+    const Parameters& getParameters() const noexcept { return parameters; }
+    bool isActive() const noexcept { return state != State::idle; }
+
+    void reset() noexcept
+    {
+        envelopeVal = 0.0f;
+        releaseRate = 0.0f;
+        state = State::idle;
+    }
+
+    void noteOn() noexcept
+    {
+        if (parameters.attack > 0.0f && envelopeVal < 1.0f)
+        {
+            state = State::attack;
+        }
+        else if (parameters.decay > 0.0f && parameters.sustain < 1.0f)
+        {
+            envelopeVal = 1.0f;
+            state = State::decay;
+        }
+        else
+        {
+            envelopeVal = parameters.sustain;
+            state = State::sustain;
+        }
+    }
+
+    void noteOff() noexcept
+    {
+        if (state == State::idle)
+            return;
+
+        if (parameters.release > 0.0f && envelopeVal > 0.0f)
+        {
+            releaseRate = computeReleaseRate();
+            state = State::release;
+        }
+        else
+        {
+            reset();
+        }
+    }
+
+    float getNextSample() noexcept
+    {
+        switch (state)
+        {
+            case State::idle:
+                return 0.0f;
+
+            case State::attack:
+            {
+                envelopeVal += (float) (1.0 / (juce::jmax (0.001f, parameters.attack) * sampleRate));
+
+                if (envelopeVal >= 1.0f)
+                {
+                    envelopeVal = 1.0f;
+                    state = (parameters.decay > 0.0f && parameters.sustain < 1.0f) ? State::decay : State::sustain;
+                }
+                break;
+            }
+
+            case State::decay:
+            {
+                if (parameters.sustain >= 1.0f || parameters.decay <= 0.0f)
+                {
+                    envelopeVal = parameters.sustain;
+                    state = State::sustain;
+                    break;
+                }
+
+                envelopeVal -= (float) ((1.0f - parameters.sustain) / (parameters.decay * sampleRate));
+
+                if (envelopeVal <= parameters.sustain)
+                {
+                    envelopeVal = parameters.sustain;
+                    state = State::sustain;
+                }
+                break;
+            }
+
+            case State::sustain:
+                envelopeVal = parameters.sustain;
+                break;
+
+            case State::release:
+            {
+                envelopeVal -= releaseRate;
+
+                if (envelopeVal <= 0.0f)
+                {
+                    reset();
+                    return 0.0f;
+                }
+                break;
+            }
+        }
+
+        return envelopeVal;
+    }
+
+private:
+    float computeReleaseRate() const noexcept
+    {
+        if (parameters.release <= 0.0f || envelopeVal <= 0.0f)
+            return 0.0f;
+
+        return (float) (envelopeVal / (parameters.release * sampleRate));
+    }
+
+    enum class State { idle, attack, decay, sustain, release };
+
+    State state = State::idle;
+    Parameters parameters;
+    double sampleRate = 44100.0;
+    float envelopeVal = 0.0f, releaseRate = 0.0f;
+};
+
+//==============================================================================
 // Sound: a single synth sound that applies to all notes and channels.
 class TrialSynthSound final : public juce::SynthesiserSound
 {
@@ -13,6 +173,7 @@ public:
 
 //==============================================================================
 // Voice: one oscillator (sine / square) + one ADSR envelope (the VCA).
+// Used in Poly mode via juce::Synthesiser.
 class TrialSynthVoice final : public juce::SynthesiserVoice
 {
 public:
@@ -63,7 +224,8 @@ public:
         if (! isVoiceActive())
             return;
 
-        // Refresh the envelope shape so slider moves are heard on held notes too.
+        // Refresh the envelope shape so slider moves are heard on held notes.
+        // Safe with SimpleADSR even during release (see class comment).
         adsr.setParameters (getEnvelopeParameters());
 
         const int oscType = (int) *apvts.getRawParameterValue ("oscType");
@@ -102,9 +264,9 @@ public:
     }
 
 private:
-    juce::ADSR::Parameters getEnvelopeParameters() const
+    SimpleADSR::Parameters getEnvelopeParameters() const
     {
-        juce::ADSR::Parameters params;
+        SimpleADSR::Parameters params;
         params.attack  = *apvts.getRawParameterValue ("attack");
         params.decay   = *apvts.getRawParameterValue ("decay");
         params.sustain = *apvts.getRawParameterValue ("sustain");
@@ -113,7 +275,7 @@ private:
     }
 
     juce::AudioProcessorValueTreeState& apvts;
-    juce::ADSR adsr;
+    SimpleADSR adsr;
     double phase = 0.0;
     double frequency = 440.0;
     double level = 0.0;
@@ -162,8 +324,33 @@ public:
 private:
     static juce::AudioProcessorValueTreeState::ParameterLayout createParameterLayout();
 
+    // ---- Mono mode engine (single voice, last-note priority) ----
+    void resetMonoState();
+    void monoNoteOn (int midiNoteNumber, float velocity);
+    void monoNoteOff (int midiNoteNumber);
+    void startGlideTo (double targetPitch);
+    void renderMonoBlock (juce::AudioBuffer<float>& buffer, juce::MidiBuffer& midiMessages);
+
+    SimpleADSR::Parameters getEnvelopeParameters() const;
+
     juce::Synthesiser synth;
     std::atomic<bool> panicRequested { false };
+
+    bool lastMonoMode = false;
+    bool monoModeInitialised = false;
+
+    // Mono state (audio thread only)
+    std::vector<int> monoHeldNotes;      // in press order; back() is sounding
+    SimpleADSR monoAdsr;
+    double monoPhase = 0.0;
+    double monoPitch = 69.0;             // current pitch in MIDI-note units
+    double glideStartPitch = 69.0;
+    double glideTargetPitch = 69.0;
+    int glideTotalSamples = 0;
+    int glideElapsedSamples = 0;
+    bool monoGliding = false;
+    float monoLevel = 0.0f;
+    bool monoSounding = false;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (TrialSynthAudioProcessor)
 };

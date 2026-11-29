@@ -20,6 +20,16 @@ TrialSynthAudioProcessorEditor::TrialSynthAudioProcessorEditor (TrialSynthAudioP
     oscAttachment = std::make_unique<juce::AudioProcessorValueTreeState::ComboBoxAttachment> (
         audioProcessor.apvts, "oscType", oscBox);
 
+    modeLabel.setText ("Voice Mode", juce::dontSendNotification);
+    modeLabel.setJustificationType (juce::Justification::centredRight);
+    addAndMakeVisible (modeLabel);
+
+    modeBox.addItem ("Poly", 1);
+    modeBox.addItem ("Mono", 2);
+    addAndMakeVisible (modeBox);
+    modeAttachment = std::make_unique<juce::AudioProcessorValueTreeState::ComboBoxAttachment> (
+        audioProcessor.apvts, "voiceMode", modeBox);
+
     setupSlider (attackSlider, "Attack");
     setupSlider (decaySlider, "Decay");
     setupSlider (sustainSlider, "Sustain");
@@ -34,12 +44,24 @@ TrialSynthAudioProcessorEditor::TrialSynthAudioProcessorEditor (TrialSynthAudioP
     releaseAttachment = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment> (
         audioProcessor.apvts, "release", releaseSlider.slider);
 
+    // Portamento time: a rotary knob (Mono mode only; 0 = off).
+    portaSlider.label.setText ("Porta Time", juce::dontSendNotification);
+    portaSlider.label.setJustificationType (juce::Justification::centred);
+    addAndMakeVisible (portaSlider.label);
+
+    portaSlider.slider.setSliderStyle (juce::Slider::RotaryHorizontalVerticalDrag);
+    portaSlider.slider.setTextBoxStyle (juce::Slider::TextBoxBelow, false, 60, 18);
+    portaSlider.slider.setTextValueSuffix (" s");
+    addAndMakeVisible (portaSlider.slider);
+    portaAttachment = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment> (
+        audioProcessor.apvts, "portaTime", portaSlider.slider);
+
     panicButton.setColour (juce::TextButton::buttonColourId, juce::Colours::darkred);
     panicButton.setColour (juce::TextButton::textColourOffId, juce::Colours::white);
     panicButton.onClick = [this] { audioProcessor.requestPanic(); };
     addAndMakeVisible (panicButton);
 
-    setSize (460, 340);
+    setSize (540, 380);
 }
 
 void TrialSynthAudioProcessorEditor::setupSlider (SliderWithLabel& item, const juce::String& name)
@@ -69,15 +91,26 @@ void TrialSynthAudioProcessorEditor::resized()
     auto oscRow = area.removeFromTop (28);
     oscLabel.setBounds (oscRow.removeFromLeft (110));
     oscBox.setBounds (oscRow.removeFromLeft (180));
+    area.removeFromTop (10);
+
+    auto modeRow = area.removeFromTop (28);
+    modeLabel.setBounds (modeRow.removeFromLeft (110));
+    modeBox.setBounds (modeRow.removeFromLeft (180));
     area.removeFromTop (18);
 
-    auto adsrArea = area.removeFromTop (170);
-    const int sliderWidth = adsrArea.getWidth() / 4;
+    auto adsrArea = area.removeFromTop (190);
+    const int columnWidth = adsrArea.getWidth() / 5;
     for (auto* item : { &attackSlider, &decaySlider, &sustainSlider, &releaseSlider })
     {
-        auto column = adsrArea.removeFromLeft (sliderWidth);
+        auto column = adsrArea.removeFromLeft (columnWidth);
         item->label.setBounds (column.removeFromTop (22));
         item->slider.setBounds (column.withSizeKeepingCentre (70, column.getHeight()));
+    }
+
+    {
+        auto column = adsrArea.removeFromLeft (columnWidth);
+        portaSlider.label.setBounds (column.removeFromTop (22));
+        portaSlider.slider.setBounds (column.withSizeKeepingCentre (86, 110));
     }
 
     area.removeFromTop (12);
