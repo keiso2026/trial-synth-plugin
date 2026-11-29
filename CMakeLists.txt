@@ -6,7 +6,7 @@ cmake_minimum_required(VERSION 3.22)
 # This must be set before project().
 set(CMAKE_OSX_DEPLOYMENT_TARGET "10.13" CACHE STRING "Minimum macOS version")
 
-project(TrialSynth VERSION 1.2.0)
+project(TrialSynth VERSION 1.3.0)
 
 # ---------------------------------------------------------------------------
 # JUCE (fetched automatically by CMake; no need to install it manually)
