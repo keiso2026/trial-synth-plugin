@@ -1,0 +1,48 @@
+name: Build macOS plugin
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [ main ]
+
+jobs:
+  build:
+    runs-on: macos-15
+
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: "Configure (universal binary: Apple Silicon + Intel)"
+        run: >
+          cmake -B build -G Ninja
+          -DCMAKE_BUILD_TYPE=Release
+          -DCMAKE_OSX_DEPLOYMENT_TARGET=10.13
+          -DCMAKE_OSX_ARCHITECTURES="arm64;x86_64"
+
+      - name: Build
+        run: cmake --build build --config Release --parallel
+
+      - name: "Verify minimum macOS version (minos)"
+        run: |
+          find build -type f -path '*/Contents/MacOS/*' -print -exec vtool -show-build {} \;
+
+      - name: List built artefacts
+        run: find build -path '*_artefacts*' \( -name '*.vst3' -o -name '*.component' \) -print
+
+      - name: Package artefacts into a zip
+        run: |
+          mkdir -p dist
+          find build -type d \( -name '*.vst3' -o -name '*.component' \) -exec cp -R {} dist/ \;
+          ls -la dist
+          ditto -c -k --keepParent dist TrialSynth-macOS.zip
+
+      - name: Upload artefacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: TrialSynth-macOS
+          path: |
+            TrialSynth-macOS.zip
+            build/**/*_artefacts/**/*.vst3
+            build/**/*_artefacts/**/*.component
+          if-no-files-found: error
