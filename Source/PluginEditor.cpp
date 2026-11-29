@@ -16,6 +16,8 @@ TrialSynthAudioProcessorEditor::TrialSynthAudioProcessorEditor (TrialSynthAudioP
 
     oscBox.addItem ("Sine", 1);
     oscBox.addItem ("Square", 2);
+    oscBox.addItem ("Triangle", 3);
+    oscBox.addItem ("Sawtooth", 4);
     addAndMakeVisible (oscBox);
     oscAttachment = std::make_unique<juce::AudioProcessorValueTreeState::ComboBoxAttachment> (
         audioProcessor.apvts, "oscType", oscBox);

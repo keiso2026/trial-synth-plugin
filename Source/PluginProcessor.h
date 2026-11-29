@@ -163,6 +163,46 @@ private:
 };
 
 //==============================================================================
+// Oscillator waveforms, shared by the Poly voices and the Mono engine.
+// Types: 0 = Sine, 1 = Square, 2 = Triangle, 3 = Sawtooth.
+// (The order matters: existing presets/automation keep their meaning.)
+// Phase is in radians, 0..2*pi. Triangle and sawtooth both start at 0 and
+// rise first, like the sine, so note onsets have no extra step.
+inline double oscillatorSample (int oscType, double phase)
+{
+    switch (oscType)
+    {
+        case 1: // Square
+            return phase < juce::MathConstants<double>::pi ? 1.0 : -1.0;
+
+        case 2: // Triangle (asin(sin) is an exact triangle wave)
+            return std::asin (std::sin (phase)) * (2.0 / juce::MathConstants<double>::pi);
+
+        case 3: // Sawtooth, shifted so it starts at 0 and rises
+        {
+            const double t = phase / juce::MathConstants<double>::twoPi;
+            return t < 0.5 ? 2.0 * t : 2.0 * t - 2.0;
+        }
+
+        default: // Sine
+            return std::sin (phase);
+    }
+}
+
+// Per-waveform level trim: square and sawtooth are much louder
+// perceptually at the same peak, so they are scaled down a little.
+inline double oscillatorLevel (int oscType)
+{
+    switch (oscType)
+    {
+        case 1: return 0.5;  // Square
+        case 3: return 0.5;  // Sawtooth
+        case 2: return 0.7;  // Triangle
+        default: return 0.8; // Sine
+    }
+}
+
+//==============================================================================
 // Sound: a single synth sound that applies to all notes and channels.
 class TrialSynthSound final : public juce::SynthesiserSound
 {
@@ -235,15 +275,8 @@ public:
         {
             const float env = adsr.getNextSample();
 
-            double wave = 0.0;
-            if (oscType == 1) // Square
-                wave = (phase < juce::MathConstants<double>::pi) ? 1.0 : -1.0;
-            else // Sine
-                wave = std::sin (phase);
-
-            // Square waves are much louder perceptually, so scale them down a little.
-            const double oscLevel = (oscType == 1) ? 0.5 : 0.8;
-            const float sample = (float) (wave * (double) env * level * oscLevel);
+            const double wave = oscillatorSample (oscType, phase);
+            const float sample = (float) (wave * (double) env * level * oscillatorLevel (oscType));
 
             for (int channel = 0; channel < outputBuffer.getNumChannels(); ++channel)
                 outputBuffer.addSample (channel, startSample + i, sample);

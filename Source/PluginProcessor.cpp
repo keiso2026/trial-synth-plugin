@@ -17,10 +17,10 @@ juce::AudioProcessorValueTreeState::ParameterLayout TrialSynthAudioProcessor::cr
 {
     std::vector<std::unique_ptr<juce::RangedAudioParameter>> params;
 
-    // Oscillator type: 0 = Sine, 1 = Square
+    // Oscillator type: 0 = Sine, 1 = Square, 2 = Triangle, 3 = Sawtooth
     params.push_back (std::make_unique<juce::AudioParameterChoice> (
         juce::ParameterID { "oscType", 1 }, "Oscillator",
-        juce::StringArray { "Sine", "Square" }, 0));
+        juce::StringArray { "Sine", "Square", "Triangle", "Sawtooth" }, 0));
 
     auto secondsRange = juce::NormalisableRange<float> (0.01f, 5.0f, 0.001f, 0.5f);
 
@@ -177,7 +177,7 @@ void TrialSynthAudioProcessor::renderMonoBlock (juce::AudioBuffer<float>& buffer
 {
     const int numSamples = buffer.getNumSamples();
     const int oscType = (int) *apvts.getRawParameterValue ("oscType");
-    const double oscLevel = (oscType == 1) ? 0.5 : 0.8;
+    const double oscLevel = oscillatorLevel (oscType);
     const double sampleRate = getSampleRate();
 
     // Slider moves are heard on the held note; SimpleADSR handles
@@ -213,12 +213,7 @@ void TrialSynthAudioProcessor::renderMonoBlock (juce::AudioBuffer<float>& buffer
 
             const double frequency = 440.0 * std::pow (2.0, (monoPitch - 69.0) / 12.0);
 
-            double wave = 0.0;
-            if (oscType == 1)
-                wave = (monoPhase < juce::MathConstants<double>::pi) ? 1.0 : -1.0;
-            else
-                wave = std::sin (monoPhase);
-
+            const double wave = oscillatorSample (oscType, monoPhase);
             const float sample = (float) (wave * (double) env * (double) monoLevel * oscLevel);
 
             for (int channel = 0; channel < buffer.getNumChannels(); ++channel)
