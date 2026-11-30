@@ -208,6 +208,37 @@ inline double oscillatorLevel (int oscType)
 }
 
 //==============================================================================
+// Velocity helpers (shared by the Poly voices and the Mono engine).
+
+// Volume level from a note velocity and the Vel Vol knob (0..100 %).
+// 0 % = fixed full level, 100 % = level is the velocity itself.
+inline double velocityToLevel (float velocity, float velSensPercent)
+{
+    const double amount = juce::jlimit (0.0, 1.0, (double) velSensPercent / 100.0);
+    return (1.0 - amount) + amount * (double) velocity;
+}
+
+// Portamento time modulated by velocity (Porta Vel knob, 0..100 %).
+// 0 % = the Porta Time value as-is. At 100 %: velocity 127 -> x0 (instant),
+// velocity 64 -> x1 (the Porta Time value), velocity 1 -> x2.
+inline double effectivePortaTime (double baseSeconds, float velocity, float portaVelPercent)
+{
+    const double amount = juce::jlimit (0.0, 1.0, (double) portaVelPercent / 100.0);
+    const double factor = (1.0 - amount) + amount * 2.0 * (1.0 - (double) velocity);
+    return juce::jmax (0.0, baseSeconds * factor);
+}
+
+// Pitch bend: wheel 0..16383, centre 8192, range +/-12 semitones (1 octave).
+inline double pitchBendSemitones (int wheelValue)
+{
+    return ((double) wheelValue - 8192.0) / 8192.0 * 12.0;
+}
+
+// Mod wheel (CC1) vibrato depth at full wheel: +/-50 cents (0.5 semitone),
+// a typical musical vibrato depth.
+constexpr double modWheelMaxDepthSemitones = 0.5;
+
+//==============================================================================
 // Sound: a single synth sound that applies to all notes and channels.
 class TrialSynthSound final : public juce::SynthesiserSound
 {
@@ -244,10 +275,11 @@ public:
     }
 
     void startNote (int midiNoteNumber, float velocity,
-                    juce::SynthesiserSound*, int) override
+                    juce::SynthesiserSound*, int currentPitchWheelPosition) override
     {
         frequency = juce::MidiMessage::getMidiNoteInHertz (midiNoteNumber);
-        level = (double) velocity;
+        pitchWheel = currentPitchWheelPosition;
+        level = velocityToLevel (velocity, *apvts.getRawParameterValue ("velSens"));
         tailOff = false;
 
         adsr.setSampleRate (getSampleRate());
@@ -268,11 +300,12 @@ public:
         {
             adsr.setCurrentValue (envAtStop);
             adsr.noteOn();
-            // phase and smoothedLevel are kept as they were.
+            // phase, LFO phase and smoothedLevel are kept as they were.
         }
         else
         {
             phase = 0.0;
+            lfoPhase = 0.0;
             smoothedLevel = level;
             adsr.reset();
             adsr.noteOn();
@@ -303,8 +336,16 @@ public:
         }
     }
 
-    void pitchWheelMoved (int) override {}
-    void controllerMoved (int, int) override {}
+    void pitchWheelMoved (int newPitchWheelValue) override
+    {
+        pitchWheel = newPitchWheelValue;
+    }
+
+    void controllerMoved (int controllerNumber, int controllerValue) override
+    {
+        if (controllerNumber == 1) // Mod wheel: vibrato depth
+            modWheel = (float) controllerValue / 127.0f;
+    }
 
     void renderNextBlock (juce::AudioBuffer<float>& outputBuffer,
                           int startSample, int numSamples) override
@@ -317,7 +358,12 @@ public:
         adsr.setParameters (getEnvelopeParameters());
 
         const int oscType = (int) *apvts.getRawParameterValue ("oscType");
-        const double phaseDelta = juce::MathConstants<double>::twoPi * frequency / getSampleRate();
+
+        // Pitch bend is constant within a block; the mod-wheel LFO is not.
+        const double bendSemitones = pitchBendSemitones (pitchWheel);
+        const double lfoRate = (double) *apvts.getRawParameterValue ("lfoRate");
+        const double lfoPhaseDelta = juce::MathConstants<double>::twoPi * lfoRate / getSampleRate();
+        const bool lfoActive = modWheel > 0.0f;
 
         // ~4 ms one-pole smoothing of the velocity level, so a stolen
         // voice does not step in gain when the new note's velocity differs.
@@ -329,13 +375,22 @@ public:
 
             smoothedLevel += (level - smoothedLevel) * levelAlpha;
 
+            double pitchOffset = bendSemitones;
+            if (lfoActive)
+                pitchOffset += std::sin (lfoPhase) * (double) modWheel * modWheelMaxDepthSemitones;
+
+            lfoPhase += lfoPhaseDelta;
+            if (lfoPhase >= juce::MathConstants<double>::twoPi)
+                lfoPhase -= juce::MathConstants<double>::twoPi;
+
             const double wave = oscillatorSample (oscType, phase);
             const float sample = (float) (wave * (double) env * smoothedLevel * oscillatorLevel (oscType));
 
             for (int channel = 0; channel < outputBuffer.getNumChannels(); ++channel)
                 outputBuffer.addSample (channel, startSample + i, sample);
 
-            phase += phaseDelta;
+            phase += juce::MathConstants<double>::twoPi
+                     * frequency * std::exp2 (pitchOffset / 12.0) / getSampleRate();
             if (phase >= juce::MathConstants<double>::twoPi)
                 phase -= juce::MathConstants<double>::twoPi;
 
@@ -369,6 +424,10 @@ private:
     double level = 0.0;
     double smoothedLevel = 0.0;
     bool tailOff = false;
+
+    int pitchWheel = 8192;
+    float modWheel = 0.0f;
+    double lfoPhase = 0.0;
 
     float envAtStop = 0.0f;
     int generationAtStop = -1;
@@ -418,10 +477,16 @@ private:
     static juce::AudioProcessorValueTreeState::ParameterLayout createParameterLayout();
 
     // ---- Mono mode engine (single voice, last-note priority) ----
+    struct HeldNote
+    {
+        int note;
+        float velocity;
+    };
+
     void resetMonoState();
     void monoNoteOn (int midiNoteNumber, float velocity);
     void monoNoteOff (int midiNoteNumber);
-    void startGlideTo (double targetPitch);
+    void startGlideTo (double targetPitch, float velocity);
     void renderMonoBlock (juce::AudioBuffer<float>& buffer, juce::MidiBuffer& midiMessages);
 
     SimpleADSR::Parameters getEnvelopeParameters() const;
@@ -434,7 +499,10 @@ private:
     bool monoModeInitialised = false;
 
     // Mono state (audio thread only)
-    std::vector<int> monoHeldNotes;      // in press order; back() is sounding
+    std::vector<HeldNote> monoHeldNotes; // in press order; back() is sounding
+    int monoPitchWheel = 8192;
+    float monoModWheel = 0.0f;
+    double monoLfoPhase = 0.0;
     SimpleADSR monoAdsr;
     double monoPhase = 0.0;
     double monoPitch = 69.0;             // current pitch in MIDI-note units

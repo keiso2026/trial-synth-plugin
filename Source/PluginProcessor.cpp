@@ -45,6 +45,25 @@ juce::AudioProcessorValueTreeState::ParameterLayout TrialSynthAudioProcessor::cr
         juce::ParameterID { "portaTime", 1 }, "Portamento Time",
         juce::NormalisableRange<float> (0.0f, 1.0f, 0.001f, 0.5f), 0.0f));
 
+    // How much the destination note's velocity changes the portamento
+    // time (Mono mode only): 0 % = no influence, 100 % = strongest
+    // (hard hit = shorter glide, soft hit = longer glide).
+    params.push_back (std::make_unique<juce::AudioParameterFloat> (
+        juce::ParameterID { "portaVel", 1 }, "Portamento Velocity",
+        juce::NormalisableRange<float> (0.0f, 100.0f, 0.1f), 0.0f));
+
+    // How much velocity changes the note volume: 0 % = fixed volume,
+    // 100 % = volume follows velocity fully (the behaviour up to v1.3).
+    params.push_back (std::make_unique<juce::AudioParameterFloat> (
+        juce::ParameterID { "velSens", 1 }, "Velocity Volume",
+        juce::NormalisableRange<float> (0.0f, 100.0f, 0.1f), 100.0f));
+
+    // Vibrato LFO rate for the mod wheel (CC1). 1-10 Hz covers the usual
+    // vibrato range; the wheel itself controls the depth (max +/-50 cents).
+    params.push_back (std::make_unique<juce::AudioParameterFloat> (
+        juce::ParameterID { "lfoRate", 1 }, "LFO Rate",
+        juce::NormalisableRange<float> (1.0f, 10.0f, 0.01f, 0.5f), 5.0f));
+
     return { params.begin(), params.end() };
 }
 
@@ -102,15 +121,20 @@ void TrialSynthAudioProcessor::resetMonoState()
     monoLevel = 0.0f;
     monoTargetLevel = 0.0f;
     monoSounding = false;
+    monoLfoPhase = 0.0;
+    // Note: pitch wheel / mod wheel positions are NOT reset here; they
+    // describe the physical controllers, not the sounding note.
 }
 
-void TrialSynthAudioProcessor::startGlideTo (double targetPitch)
+void TrialSynthAudioProcessor::startGlideTo (double targetPitch, float velocity)
 {
     const float portaTime = *apvts.getRawParameterValue ("portaTime");
+    const float portaVel = *apvts.getRawParameterValue ("portaVel");
+    const double glideSeconds = effectivePortaTime ((double) portaTime, velocity, portaVel);
 
-    if (portaTime <= 0.0f || getSampleRate() <= 0.0)
+    if (glideSeconds <= 0.0005 || getSampleRate() <= 0.0)
     {
-        // Portamento off: jump instantly.
+        // Portamento off (or velocity shortened it to nothing): jump instantly.
         monoPitch = targetPitch;
         glideTargetPitch = targetPitch;
         monoGliding = false;
@@ -119,7 +143,7 @@ void TrialSynthAudioProcessor::startGlideTo (double targetPitch)
 
     glideStartPitch = monoPitch;
     glideTargetPitch = targetPitch;
-    glideTotalSamples = juce::jmax (1, (int) std::round ((double) portaTime * getSampleRate()));
+    glideTotalSamples = juce::jmax (1, (int) std::round (glideSeconds * getSampleRate()));
     glideElapsedSamples = 0;
     monoGliding = true;
 }
@@ -129,16 +153,17 @@ void TrialSynthAudioProcessor::monoNoteOn (int midiNoteNumber, float velocity)
     const bool wasHeld = ! monoHeldNotes.empty();
 
     // Last-note priority: move the note to the end if it was already held.
-    monoHeldNotes.erase (std::remove (monoHeldNotes.begin(), monoHeldNotes.end(), midiNoteNumber),
+    monoHeldNotes.erase (std::remove_if (monoHeldNotes.begin(), monoHeldNotes.end(),
+                                         [midiNoteNumber] (const HeldNote& held) { return held.note == midiNoteNumber; }),
                          monoHeldNotes.end());
-    monoHeldNotes.push_back (midiNoteNumber);
+    monoHeldNotes.push_back ({ midiNoteNumber, velocity });
 
     if (! wasHeld)
     {
         monoPitch = (double) midiNoteNumber;
         glideTargetPitch = monoPitch;
         monoGliding = false;
-        monoTargetLevel = velocity;
+        monoTargetLevel = (float) velocityToLevel (velocity, *apvts.getRawParameterValue ("velSens"));
 
         monoAdsr.setSampleRate (getSampleRate());
         monoAdsr.setParameters (getEnvelopeParameters());
@@ -156,7 +181,8 @@ void TrialSynthAudioProcessor::monoNoteOn (int midiNoteNumber, float velocity)
         {
             // Fresh attack from silence: no glide, phase restarts.
             monoPhase = 0.0;
-            monoLevel = velocity;
+            monoLfoPhase = 0.0;
+            monoLevel = monoTargetLevel;
             monoAdsr.reset();
             monoAdsr.noteOn();
         }
@@ -166,17 +192,19 @@ void TrialSynthAudioProcessor::monoNoteOn (int midiNoteNumber, float velocity)
     else
     {
         // Legato: glide the pitch only. The envelope is NOT retriggered
-        // and the oscillator phase keeps running.
-        startGlideTo ((double) midiNoteNumber);
+        // and the oscillator phase keeps running. The glide time follows
+        // the new note's velocity (see the Porta Vel knob).
+        startGlideTo ((double) midiNoteNumber, velocity);
         monoSounding = true;
     }
 }
 
 void TrialSynthAudioProcessor::monoNoteOff (int midiNoteNumber)
 {
-    const bool wasSounding = ! monoHeldNotes.empty() && monoHeldNotes.back() == midiNoteNumber;
+    const bool wasSounding = ! monoHeldNotes.empty() && monoHeldNotes.back().note == midiNoteNumber;
 
-    monoHeldNotes.erase (std::remove (monoHeldNotes.begin(), monoHeldNotes.end(), midiNoteNumber),
+    monoHeldNotes.erase (std::remove_if (monoHeldNotes.begin(), monoHeldNotes.end(),
+                                         [midiNoteNumber] (const HeldNote& held) { return held.note == midiNoteNumber; }),
                          monoHeldNotes.end());
 
     if (! wasSounding)
@@ -184,8 +212,10 @@ void TrialSynthAudioProcessor::monoNoteOff (int midiNoteNumber)
 
     if (! monoHeldNotes.empty())
     {
-        // Legato back to the note still held underneath.
-        startGlideTo ((double) monoHeldNotes.back());
+        // Legato back to the note still held underneath; its glide time
+        // follows that note's own velocity.
+        const auto back = monoHeldNotes.back();
+        startGlideTo ((double) back.note, back.velocity);
     }
     else
     {
@@ -237,7 +267,16 @@ void TrialSynthAudioProcessor::renderMonoBlock (juce::AudioBuffer<float>& buffer
 
             monoLevel += (float) (((double) monoTargetLevel - (double) monoLevel) * levelAlpha);
 
-            const double frequency = 440.0 * std::pow (2.0, (monoPitch - 69.0) / 12.0);
+            double pitchOffset = pitchBendSemitones (monoPitchWheel);
+            if (monoModWheel > 0.0f)
+                pitchOffset += std::sin (monoLfoPhase) * (double) monoModWheel * modWheelMaxDepthSemitones;
+
+            monoLfoPhase += juce::MathConstants<double>::twoPi
+                            * (double) *apvts.getRawParameterValue ("lfoRate") / sampleRate;
+            if (monoLfoPhase >= juce::MathConstants<double>::twoPi)
+                monoLfoPhase -= juce::MathConstants<double>::twoPi;
+
+            const double frequency = 440.0 * std::pow (2.0, (monoPitch + pitchOffset - 69.0) / 12.0);
 
             const double wave = oscillatorSample (oscType, monoPhase);
             const float sample = (float) (wave * (double) env * (double) monoLevel * oscLevel);
@@ -266,6 +305,10 @@ void TrialSynthAudioProcessor::renderMonoBlock (juce::AudioBuffer<float>& buffer
             monoNoteOn (message.getNoteNumber(), message.getFloatVelocity());
         else if (message.isNoteOff())
             monoNoteOff (message.getNoteNumber());
+        else if (message.isPitchWheel())
+            monoPitchWheel = message.getPitchWheelValue();
+        else if (message.isController() && message.getControllerNumber() == 1)
+            monoModWheel = (float) message.getControllerValue() / 127.0f;
         else if (message.isAllNotesOff() || message.isAllSoundOff())
             resetMonoState();
     }

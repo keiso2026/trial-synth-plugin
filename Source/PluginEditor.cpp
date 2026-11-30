@@ -46,19 +46,24 @@ TrialSynthAudioProcessorEditor::TrialSynthAudioProcessorEditor (TrialSynthAudioP
     releaseAttachment = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment> (
         audioProcessor.apvts, "release", releaseSlider.slider);
 
-    // Portamento time: a rotary knob (Mono mode only; 0 = off).
-    portaSlider.label.setText ("Porta Time", juce::dontSendNotification);
-    portaSlider.label.setJustificationType (juce::Justification::centred);
-    addAndMakeVisible (portaSlider.label);
+    // Rotary knobs: portamento time (Mono only; 0 = off), how much
+    // velocity changes the portamento time, how much velocity changes
+    // the volume, and the mod-wheel LFO (vibrato) rate.
+    setupKnob (portaSlider, "Porta Time", " s");
+    setupKnob (portaVelSlider, "Porta Vel", " %");
+    setupKnob (velSensSlider, "Vel Vol", " %");
+    setupKnob (lfoRateSlider, "LFO Rate", " Hz");
 
-    portaSlider.slider.setSliderStyle (juce::Slider::RotaryHorizontalVerticalDrag);
-    portaSlider.slider.setTextBoxStyle (juce::Slider::TextBoxBelow, false, 60, 18);
-    portaSlider.slider.setTextValueSuffix (" s");
-    addAndMakeVisible (portaSlider.slider);
     portaAttachment = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment> (
         audioProcessor.apvts, "portaTime", portaSlider.slider);
+    portaVelAttachment = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment> (
+        audioProcessor.apvts, "portaVel", portaVelSlider.slider);
+    velSensAttachment = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment> (
+        audioProcessor.apvts, "velSens", velSensSlider.slider);
+    lfoRateAttachment = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment> (
+        audioProcessor.apvts, "lfoRate", lfoRateSlider.slider);
 
-    versionLabel.setText ("v1.3.0", juce::dontSendNotification);
+    versionLabel.setText ("v" + juce::String (ProjectInfo::versionString), juce::dontSendNotification);
     versionLabel.setFont (juce::FontOptions (11.0f));
     versionLabel.setJustificationType (juce::Justification::bottomRight);
     versionLabel.setColour (juce::Label::textColourId, juce::Colours::grey);
@@ -69,7 +74,20 @@ TrialSynthAudioProcessorEditor::TrialSynthAudioProcessorEditor (TrialSynthAudioP
     panicButton.onClick = [this] { audioProcessor.requestPanic(); };
     addAndMakeVisible (panicButton);
 
-    setSize (540, 380);
+    setSize (720, 380);
+}
+
+void TrialSynthAudioProcessorEditor::setupKnob (SliderWithLabel& item, const juce::String& name,
+                                                const juce::String& suffix)
+{
+    item.label.setText (name, juce::dontSendNotification);
+    item.label.setJustificationType (juce::Justification::centred);
+    addAndMakeVisible (item.label);
+
+    item.slider.setSliderStyle (juce::Slider::RotaryHorizontalVerticalDrag);
+    item.slider.setTextBoxStyle (juce::Slider::TextBoxBelow, false, 60, 18);
+    item.slider.setTextValueSuffix (suffix);
+    addAndMakeVisible (item.slider);
 }
 
 void TrialSynthAudioProcessorEditor::setupSlider (SliderWithLabel& item, const juce::String& name)
@@ -107,7 +125,7 @@ void TrialSynthAudioProcessorEditor::resized()
     area.removeFromTop (18);
 
     auto adsrArea = area.removeFromTop (190);
-    const int columnWidth = adsrArea.getWidth() / 5;
+    const int columnWidth = adsrArea.getWidth() / 8;
     for (auto* item : { &attackSlider, &decaySlider, &sustainSlider, &releaseSlider })
     {
         auto column = adsrArea.removeFromLeft (columnWidth);
@@ -115,10 +133,11 @@ void TrialSynthAudioProcessorEditor::resized()
         item->slider.setBounds (column.withSizeKeepingCentre (70, column.getHeight()));
     }
 
+    for (auto* item : { &portaSlider, &portaVelSlider, &velSensSlider, &lfoRateSlider })
     {
         auto column = adsrArea.removeFromLeft (columnWidth);
-        portaSlider.label.setBounds (column.removeFromTop (22));
-        portaSlider.slider.setBounds (column.withSizeKeepingCentre (86, 110));
+        item->label.setBounds (column.removeFromTop (22));
+        item->slider.setBounds (column.withSizeKeepingCentre (86, 110));
     }
 
     area.removeFromTop (12);

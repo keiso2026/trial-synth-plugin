@@ -31,15 +31,17 @@ private:
     };
 
     SliderWithLabel attackSlider, decaySlider, sustainSlider, releaseSlider;
-    SliderWithLabel portaSlider;
+    SliderWithLabel portaSlider, portaVelSlider, velSensSlider, lfoRateSlider;
     juce::TextButton panicButton { "PANIC - All Notes Off" };
 
     std::unique_ptr<juce::AudioProcessorValueTreeState::ComboBoxAttachment> oscAttachment;
     std::unique_ptr<juce::AudioProcessorValueTreeState::ComboBoxAttachment> modeAttachment;
     std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment> attackAttachment,
-        decayAttachment, sustainAttachment, releaseAttachment, portaAttachment;
+        decayAttachment, sustainAttachment, releaseAttachment, portaAttachment,
+        portaVelAttachment, velSensAttachment, lfoRateAttachment;
 
     void setupSlider (SliderWithLabel& item, const juce::String& name);
+    void setupKnob (SliderWithLabel& item, const juce::String& name, const juce::String& suffix);
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (TrialSynthAudioProcessorEditor)
 };
